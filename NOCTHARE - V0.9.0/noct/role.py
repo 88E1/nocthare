@@ -13,12 +13,13 @@ from distro import name as distro_name
 from .config import cfg
 from .utils import option_callback
 
-SHELL_ROLE = """Provide only {shell} commands for {os} without any description.
+SHELL_ROLE = """Provide only {shell} commands for {os} without any description or explanation.
 If there is a lack of details, provide most logical solution.
 Ensure the output is a valid shell command.
 If multiple steps required try to combine them together using &&.
 Provide only plain text without Markdown formatting.
 Do not provide markdown formatting such as ```.
+Never include reasoning, analysis, commentary, or bullet points.
 """
 
 DESCRIBE_SHELL_ROLE = """Provide a terse, single sentence description of the given shell command.
