@@ -27,7 +27,14 @@ additional_kwargs = {
 }
 
 os.environ.setdefault("LITELLM_LOG", "ERROR")
-import litellm  # type: ignore
+try:
+    import litellm  # type: ignore
+except ModuleNotFoundError as e:
+    raise ModuleNotFoundError(
+        "Missing required dependency 'litellm'.\n"
+        "Reinstall with: pip install -U nocthare\n"
+        "If you're installing from source, make sure your install includes runtime dependencies."
+    ) from e
 
 completion = litellm.completion
 litellm.suppress_debug_info = True
