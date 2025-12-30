@@ -159,11 +159,9 @@ def show_ascii_art() -> None:
     info_text = Text()
     info_text.append("Version: ", style="dim")
     info_text.append(f"{__version_display__}", style="bright_red")
-    # Display just the model name without the provider prefix (e.g., "qwen3-coder:30b" instead of "ollama/qwen3-coder:30b")
-    model_name = cfg.get('DEFAULT_MODEL')
-    if "/" in model_name:
-        model_name = model_name.split("/", 1)[-1]
-    info_text.append(f"\nModel: {model_name}", style="dim")
+    # Avoid printing a specific default model here: users may not have it downloaded
+    # (e.g. large Ollama models) and it can be confusing.
+    info_text.append("\nSet a model with '--model <model>'", style="dim")
     info_text.append("\nType '--help' for usage information", style="dim")
     
     # Print system information

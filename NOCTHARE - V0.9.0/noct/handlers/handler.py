@@ -40,6 +40,19 @@ completion = litellm.completion
 litellm.suppress_debug_info = True
 
 
+def _normalize_model_for_litellm(model: str) -> str:
+    """
+    LiteLLM needs an explicit provider for non-OpenAI model names.
+
+    Users commonly type Ollama models as `mistral:7b` / `qwen2.5:7b`.
+    When no provider is given and the name looks like an Ollama tag (has `:`),
+    default to `ollama/<model>`.
+    """
+    if "/" not in model and ":" in model:
+        return f"ollama/{model}"
+    return model
+
+
 class Handler:
     cache = Cache(int(cfg.get("CACHE_LENGTH")), Path(cfg.get("CACHE_PATH")))
 
@@ -126,6 +139,9 @@ class Handler:
         is_dsc_shell_role = self.role.name == DefaultRoles.DESCRIBE_SHELL.value
         if is_shell_role or is_code_role or is_dsc_shell_role:
             functions = None
+
+        if use_litellm:
+            model = _normalize_model_for_litellm(model)
 
         if functions:
             additional_kwargs["tool_choice"] = "auto"
