@@ -345,7 +345,7 @@ def main(
     )
 
     if should_show_art:
-        show_ascii_art()
+        show_ascii_art(model=model)
 
     if repl:
         # Will be in infinite loop here until user exits with Ctrl+C.
@@ -479,7 +479,7 @@ def noct_main(
     
     # Show ASCII art for fresh starts
     if cfg.get("SHOW_ASCII_ART") == "true":
-        show_ascii_art()
+        show_ascii_art(model=model)
     
     # Start BABBLE mode
     ReplHandler(chat_id, role_class, md).handle(

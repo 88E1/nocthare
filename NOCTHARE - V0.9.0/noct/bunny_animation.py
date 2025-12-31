@@ -242,7 +242,11 @@ class BunnyAnimation:
                         self.output_stream.write("\033[K")  # Clear line
                         if i < 3:
                             self.output_stream.write("\033[1B")  # Move down
-                    self.output_stream.write("\r")  # Return to start
+                    # Move up 2 lines, then add newline for space above
+                    # Results in 1 line below the response
+                    self.output_stream.write("\033[2A")
+                    self.output_stream.write("\n")  # 1 line space above
+                    self.output_stream.write("\r")  # Return to start of line
                 elif self.lines_printed == 1:
                     # Clear the simple "Loading..." message
                     self.output_stream.write("\033[1A")  # Move up 1 line

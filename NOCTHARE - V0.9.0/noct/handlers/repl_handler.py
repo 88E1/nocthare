@@ -59,7 +59,7 @@ class ReplHandler(ChatHandler):
     def handle(self, init_prompt: str, **kwargs: Any) -> None:  # type: ignore
         # Show ASCII art banner if enabled
         if cfg.get("SHOW_ASCII_ART") == "true":
-            show_ascii_art()
+            show_ascii_art(model=kwargs.get("model"))
 
         self._session_kwargs = dict(kwargs)
         self._function_schemas = kwargs.get("functions")

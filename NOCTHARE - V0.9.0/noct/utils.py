@@ -195,10 +195,12 @@ def get_noct_version(*_args: Any) -> None:
     typer.echo(f"Nocthare {__version__}")
 
 
-def show_ascii_art() -> None:
+def show_ascii_art(model: str = None) -> None:
     """
     Displays ASCII art banner with system information on startup.
     Similar to neofetch or Linux distribution login screens.
+    
+    :param model: The model name to display (optional)
     """
     from rich.console import Console
     from rich.text import Text
@@ -259,9 +261,14 @@ def show_ascii_art() -> None:
     info_text = Text()
     info_text.append("Version: ", style="dim")
     info_text.append(f"{__version_display__}", style="bright_red")
-    # Avoid printing a specific default model here: users may not have it downloaded
-    # (e.g. large Ollama models) and it can be confusing.
-    info_text.append("\nSet a model with '--model <model>'", style="dim")
+    # Display the model being used
+    if model:
+        # Strip provider prefix (e.g., "ollama/") for cleaner display
+        display_model = model.split("/")[-1] if "/" in model else model
+        info_text.append("\nModel: ", style="dim")
+        info_text.append(f"{display_model}", style="dim")
+    else:
+        info_text.append("\nSet a model with '--model <model>'", style="dim")
     info_text.append("\nType '--help' for usage information", style="dim")
     
     # Print system information
