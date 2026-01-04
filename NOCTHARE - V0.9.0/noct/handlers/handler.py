@@ -1,3 +1,7 @@
+"""
+Handler for LLM interactions with audit logging and security validation.
+"""
+
 import json
 import os
 from pathlib import Path
@@ -9,6 +13,19 @@ from ..function import get_function
 from ..printer import MarkdownPrinter, Printer, TextPrinter
 from ..role import DefaultRoles, SystemRole
 from ..system_context import get_system_context
+
+# Import security module for audit logging and comprehensive checks
+try:
+    from ..security import (
+        get_audit_logger,
+        get_command_validator,
+        get_injection_detector,
+        OutputSanitizer,
+        comprehensive_security_check,
+    )
+    SECURITY_AVAILABLE = True
+except ImportError:
+    SECURITY_AVAILABLE = False
 
 # Import httpx for ResponseNotRead exception
 try:
@@ -104,6 +121,9 @@ class Handler:
         name: str,
         arguments: str,
     ) -> Generator[str, None, None]:
+        """
+        Handle a function call from the LLM with audit logging.
+        """
         messages.append(
             {
                 "role": "assistant",
@@ -119,7 +139,31 @@ class Handler:
         joined_args = ", ".join(f'{k}="{v}"' for k, v in dict_args.items())
         yield f"> @FunctionCall `{name}({joined_args})` \n\n"
 
-        result = get_function(name)(**dict_args)
+        # Audit log the function call
+        if SECURITY_AVAILABLE:
+            audit = get_audit_logger()
+            audit.log_security_event(
+                "llm_function_call",
+                {
+                    "function": name,
+                    "arguments": dict_args,
+                    "model": self._current_model if hasattr(self, '_current_model') else "unknown",
+                }
+            )
+
+        try:
+            result = get_function(name)(**dict_args)
+        except Exception as e:
+            result = f"Error executing function: {e}"
+            if SECURITY_AVAILABLE:
+                audit.log_security_event(
+                    "function_call_error",
+                    {
+                        "function": name,
+                        "error": str(e),
+                    }
+                )
+        
         if cfg.get("SHOW_FUNCTIONS_OUTPUT") == "true":
             yield f"```text\n{result}\n```\n"
         messages.append({"role": "function", "content": result, "name": name})
@@ -133,6 +177,12 @@ class Handler:
         messages: List[Dict[str, Any]],
         functions: Optional[List[Dict[str, str]]],
     ) -> Generator[str, None, None]:
+        """
+        Get completion from LLM with audit logging.
+        """
+        # Track current model for audit logging
+        self._current_model = model
+        
         name = arguments = ""
         is_shell_role = self.role.name == DefaultRoles.SHELL.value
         is_code_role = self.role.name == DefaultRoles.CODE.value
@@ -278,6 +328,43 @@ class Handler:
         functions: Optional[List[Dict[str, str]]] = None,
         **kwargs: Any,
     ) -> str:
+        """
+        Handle a prompt with security checks.
+        """
+        # Prompt injection detection
+        if SECURITY_AVAILABLE:
+            try:
+                detector = get_injection_detector()
+                is_suspicious, detections = detector.detect(prompt)
+                
+                if is_suspicious:
+                    threat_level = detector.get_threat_level(detections)
+                    
+                    if threat_level == "critical":
+                        import typer
+                        typer.secho(
+                            "\n⚠️  CRITICAL: Potential prompt injection detected!",
+                            fg="red",
+                            bold=True
+                        )
+                        typer.secho(
+                            "The input contains patterns that may be attempting to manipulate the AI.",
+                            fg="yellow"
+                        )
+                        for d in detections:
+                            typer.secho(f"  • {d['description']}", fg="red")
+                        
+                        if not typer.confirm("Continue anyway?", default=False):
+                            return "[Blocked: Prompt injection detected]"
+                    elif threat_level == "high":
+                        import typer
+                        typer.secho(
+                            "\n⚠️  Warning: Suspicious patterns detected in input.",
+                            fg="yellow"
+                        )
+            except Exception:
+                pass  # Don't block on security check errors
+        
         disable_stream = cfg.get("DISABLE_STREAMING") == "true"
         messages = self.make_messages(prompt.strip())
         generator = self.get_completion(

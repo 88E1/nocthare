@@ -47,6 +47,44 @@ DEFAULT_CONFIG = {
     "ENABLE_COMMAND_VISUALIZATION": os.getenv("ENABLE_COMMAND_VISUALIZATION", "false"),
     "VISUALIZATION_STYLE": os.getenv("VISUALIZATION_STYLE", "ascii"),
     "SHOW_ASCII_ART": os.getenv("SHOW_ASCII_ART", "true"),
+    # =========================================================================
+    # SECURITY SETTINGS
+    # =========================================================================
+    # Enable command validation and blocking of dangerous commands
+    "SECURITY_ENABLED": os.getenv("SECURITY_ENABLED", "true"),
+    # Enable sandboxed execution (requires firejail on Linux)
+    "SECURITY_SANDBOX_ENABLED": os.getenv("SECURITY_SANDBOX_ENABLED", "true"),
+    # Enable audit logging of all command executions
+    "SECURITY_AUDIT_ENABLED": os.getenv("SECURITY_AUDIT_ENABLED", "true"),
+    # Enable encrypted cache storage (requires cryptography package)
+    "SECURITY_ENCRYPT_CACHE": os.getenv("SECURITY_ENCRYPT_CACHE", "true"),
+    # Require explicit confirmation for high-risk commands
+    "SECURITY_REQUIRE_CONFIRM_HIGH_RISK": os.getenv("SECURITY_REQUIRE_CONFIRM_HIGH_RISK", "true"),
+    # Enable module integrity verification (TOFU model)
+    "SECURITY_VERIFY_MODULES": os.getenv("SECURITY_VERIFY_MODULES", "true"),
+    # Maximum command execution timeout in seconds
+    "SECURITY_COMMAND_TIMEOUT": os.getenv("SECURITY_COMMAND_TIMEOUT", "300"),
+    # Enable dry-run mode (show commands without executing)
+    "SECURITY_DRY_RUN": os.getenv("SECURITY_DRY_RUN", "false"),
+    # =========================================================================
+    # ADVANCED SECURITY SETTINGS
+    # =========================================================================
+    # Rate limiting: max commands per minute
+    "SECURITY_RATE_LIMIT_PER_MINUTE": os.getenv("SECURITY_RATE_LIMIT_PER_MINUTE", "30"),
+    # Rate limiting: max high-risk commands per hour
+    "SECURITY_RATE_LIMIT_HIGH_RISK_PER_HOUR": os.getenv("SECURITY_RATE_LIMIT_HIGH_RISK_PER_HOUR", "10"),
+    # Enable allowlist mode (only pre-approved commands allowed)
+    "SECURITY_ALLOWLIST_MODE": os.getenv("SECURITY_ALLOWLIST_MODE", "false"),
+    # Enable prompt injection detection
+    "SECURITY_DETECT_INJECTION": os.getenv("SECURITY_DETECT_INJECTION", "true"),
+    # Session timeout in minutes
+    "SECURITY_SESSION_TIMEOUT": os.getenv("SECURITY_SESSION_TIMEOUT", "30"),
+    # Enable output sanitization (redact sensitive data in logs)
+    "SECURITY_SANITIZE_OUTPUT": os.getenv("SECURITY_SANITIZE_OUTPUT", "true"),
+    # Enable network isolation for sandboxed commands (Linux only)
+    "SECURITY_NETWORK_ISOLATION": os.getenv("SECURITY_NETWORK_ISOLATION", "false"),
+    # Enable rollback tracking
+    "SECURITY_TRACK_ROLLBACK": os.getenv("SECURITY_TRACK_ROLLBACK", "true"),
     # New features might add their own config variables here.
 }
 

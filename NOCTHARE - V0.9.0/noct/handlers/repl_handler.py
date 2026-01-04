@@ -12,10 +12,11 @@ from rich import print as rich_print
 from rich.console import Console
 from rich.rule import Rule
 
+from ..bunny_animation import BunnyEarsAnimation
 from ..command_visualizer import CommandVisualizer
 from ..config import cfg
 from ..role import DefaultRoles, SystemRole
-from ..utils import run_command, show_ascii_art
+from ..utils import run_command, run_command_with_output, show_ascii_art, _extract_shell_command
 from ..voice_handler import VoiceHandler
 from ..voice_utils import (
     check_audio_dependencies,
@@ -641,16 +642,18 @@ class ReplHandler(ChatHandler):
             os.close(fd)
             raise
 
-    def _execute_code(self, code: str, is_code: bool) -> None:
+    def _execute_code(self, code: str, is_code: bool) -> tuple[int, str, str]:
         """
         Execute code by saving to file and optionally running it.
         For code, saves to temp file and asks if user wants to run it.
         For shell commands, executes directly.
+        
+        Returns (exit_code, stdout, stderr) for error detection.
         """
         if not is_code:
-            # For shell commands, execute directly
-            run_command(code)
-            return
+            # For shell commands, execute directly with output capture
+            exit_code, stdout, stderr = run_command_with_output(code)
+            return exit_code, stdout, stderr
         
         # For code, save to file first
         try:
@@ -665,35 +668,108 @@ class ReplHandler(ChatHandler):
                 file_path_str = str(code_file)
                 
                 if ext == ".py":
-                    run_command(f"python {shlex.quote(file_path_str)}")
+                    return run_command_with_output(f"python {shlex.quote(file_path_str)}")
                 elif ext == ".js":
-                    run_command(f"node {shlex.quote(file_path_str)}")
+                    return run_command_with_output(f"node {shlex.quote(file_path_str)}")
                 elif ext == ".go":
                     # Compile and run
-                    run_command(f"go run {shlex.quote(file_path_str)}")
+                    return run_command_with_output(f"go run {shlex.quote(file_path_str)}")
                 elif ext == ".rs":
                     # Compile and run (handle Windows vs Unix)
                     import platform
                     if platform.system() == "Windows":
                         exe_name = f"{code_file.stem}.exe"
-                        run_command(f"rustc {shlex.quote(file_path_str)} && {exe_name}")
+                        return run_command_with_output(f"rustc {shlex.quote(file_path_str)} && {exe_name}")
                     else:
-                        run_command(f"rustc {shlex.quote(file_path_str)} && ./{code_file.stem}")
+                        return run_command_with_output(f"rustc {shlex.quote(file_path_str)} && ./{code_file.stem}")
                 elif ext == ".java":
                     # Compile and run
-                    run_command(f"javac {shlex.quote(file_path_str)} && java -cp {shlex.quote(str(code_file.parent))} {code_file.stem}")
+                    return run_command_with_output(f"javac {shlex.quote(file_path_str)} && java -cp {shlex.quote(str(code_file.parent))} {code_file.stem}")
                 elif ext == ".html":
                     # Open in browser
                     import webbrowser
                     file_url = code_file.absolute().as_uri()
                     webbrowser.open(file_url)
                     typer.secho("Opening HTML file in browser...", fg="green")
+                    return 0, "", ""
                 else:
                     typer.secho(f"Unknown file type: {ext}. File saved but not executed.", fg="yellow")
+                    return 0, "", ""
             else:
                 typer.secho("Code saved but not executed.", fg="yellow")
+                return 0, "", ""
         except Exception as e:
-            typer.secho(f"Error saving/executing code: {e}", fg="red")
+            error_msg = str(e)
+            typer.secho(f"Error saving/executing code: {error_msg}", fg="red")
+            return 1, "", error_msg
+    
+    def _fix_command_error(self, original_command: str, exit_code: int, stdout: str, stderr: str, is_code: bool) -> Optional[str]:
+        """
+        Send the failed command and error output to the LLM to get a corrected version.
+        Returns the fixed command/code or None if user cancels.
+        """
+        # Build an error context for the LLM
+        error_output = ""
+        if stdout:
+            error_output += f"Standard Output:\n{stdout}\n"
+        if stderr:
+            error_output += f"Error Output:\n{stderr}\n"
+        if not error_output:
+            error_output = f"Command failed with exit code {exit_code}"
+        
+        if is_code:
+            fix_prompt = f"""The following code failed to execute with exit code {exit_code}:
+
+```
+{original_command}
+```
+
+{error_output}
+
+Please provide a FIXED version of the code that addresses this error. 
+Only output the corrected code, no explanations."""
+        else:
+            fix_prompt = f"""The following shell command failed with exit code {exit_code}:
+
+{original_command}
+
+{error_output}
+
+Please provide a FIXED version of the command that addresses this error.
+Only output the corrected command, no explanations."""
+        
+        # Use the appropriate role for fixing
+        if is_code:
+            fix_role = DefaultRoles.CODE.get_role()
+        else:
+            fix_role = DefaultRoles.SHELL.get_role()
+        
+        # Create handler but collect output silently (without streaming to terminal)
+        fix_handler = DefaultHandler(fix_role, markdown=False, color="bright_yellow")
+        
+        try:
+            # Show bunny ears animation while generating
+            with BunnyEarsAnimation(message="Generating fix", color="cyan"):
+                # Get the completion generator
+                messages = fix_handler.make_messages(fix_prompt.strip())
+                generator = fix_handler.get_completion(
+                    model=self._session_kwargs.get("model"),
+                    temperature=self._session_kwargs.get("temperature"),
+                    top_p=self._session_kwargs.get("top_p"),
+                    messages=messages,
+                    functions=None,
+                    caching=self._session_kwargs.get("caching", True),
+                )
+                # Collect all chunks silently (no printing)
+                fixed_completion = "".join(generator)
+            
+            # Extract just the command from the LLM response
+            if not is_code and fixed_completion:
+                fixed_completion = _extract_shell_command(fixed_completion)
+            return fixed_completion
+        except Exception as e:
+            typer.secho(f"Error generating fix: {e}", fg="red")
+            return None
 
     def _generate_command_explanation(self, command: str) -> list:
         """
@@ -1269,11 +1345,40 @@ class ReplHandler(ChatHandler):
     def _detect_safety_level(self, command: str) -> Tuple[str, str]:
         """
         Detect safety level of command and return (level, message).
+        Uses the security module for comprehensive validation.
         """
+        # Import security module for comprehensive validation
+        try:
+            from ..security import get_command_validator
+            security_available = True
+        except ImportError:
+            security_available = False
+        
+        if security_available:
+            validator = get_command_validator()
+            is_valid, risk_level, reason = validator.validate(command)
+            
+            if not is_valid:
+                return ("blocked", f"BLOCKED: {reason}")
+            
+            # Map security module risk levels to display levels
+            level_map = {
+                "critical": ("blocked", f"CRITICAL RISK: {reason}"),
+                "high": ("warning", f"HIGH RISK: {reason}"),
+                "medium": ("caution", reason or "requires confirmation"),
+                "low": ("safe", reason or "safe to execute"),
+            }
+            return level_map.get(risk_level, ("info", reason or "unknown risk"))
+        
+        # Fallback to simple detection if security module not available
         command_lower = command.lower()
         
+        # Blocked patterns
+        if any(p in command_lower for p in ["rm -rf /", "mkfs", "dd if=", "> /dev/sda"]):
+            return ("blocked", "BLOCKED: destructive operation not allowed")
+        
         # High risk patterns
-        if any(p in command_lower for p in ["rm -rf", "mkfs", "dd if=", "> /dev/", "chmod 777"]):
+        if any(p in command_lower for p in ["rm -rf", "chmod 777", "> /dev/"]):
             return ("warning", "destructive operation — review carefully before executing")
         
         # Requires sudo
@@ -1299,10 +1404,15 @@ class ReplHandler(ChatHandler):
         """
         Handle interactive options menu: Execute, Modify, Describe, Visualize, Abort.
         Shows Nocthare-style review phase before options.
+        After execution, if error detected, offers Fix option.
         """
         # Normalize completion - use empty string if None
         if completion is None:
             completion = ""
+        
+        # Extract just the command from the LLM response (removes explanations, chat markers, etc.)
+        if not is_code and completion.strip():
+            completion = _extract_shell_command(completion)
         
         # Even if completion is empty, we should still show the menu
         # (user can choose to abort or modify)
@@ -1312,6 +1422,12 @@ class ReplHandler(ChatHandler):
         
         session: PromptSession[str] = PromptSession()
         console = Console()
+        
+        # Track last execution result for error fixing
+        last_exit_code = 0
+        last_stdout = ""
+        last_stderr = ""
+        show_fix_option = False
         
         # ═══════════════════════════════════════════════════════════════
         # NOCTHARE-STYLE REVIEW PHASE
@@ -1329,12 +1445,31 @@ class ReplHandler(ChatHandler):
                     typer.secho(f" — {desc}", fg="white")
                 typer.echo()
         
-        # Safety check (green color)
+        # Safety check with color based on risk level
         safety_level, safety_msg = self._detect_safety_level(completion)
         typer.secho("Safety check:", fg="bright_black")
         typer.echo("  ", nl=False)
-        typer.secho(f"✓ {safety_msg}", fg="green")
+        
+        # Color code based on safety level
+        if safety_level == "blocked":
+            typer.secho(f"✗ {safety_msg}", fg="red", bold=True)
+            typer.echo()
+            typer.secho("This command has been blocked for security reasons.", fg="red")
+            typer.secho("You can modify the command or abort.", fg="yellow")
+            typer.echo()
+        elif safety_level == "warning":
+            typer.secho(f"⚠ {safety_msg}", fg="red")
+        elif safety_level == "caution":
+            typer.secho(f"⚠ {safety_msg}", fg="yellow")
+        elif safety_level == "info":
+            typer.secho(f"ℹ {safety_msg}", fg="cyan")
+        else:
+            typer.secho(f"✓ {safety_msg}", fg="green")
         typer.echo()
+        
+        # Track if command is blocked
+        command_blocked = safety_level == "blocked"
+        requires_explicit_confirm = safety_level in ("warning", "caution")
         
         # Ensure we always enter the loop and show the prompt
         while True:
@@ -1343,12 +1478,22 @@ class ReplHandler(ChatHandler):
                 import sys
                 sys.stdout.flush()
                 
+                # Build the prompt based on whether fix option should be shown
+                if show_fix_option:
+                    prompt_text = "[F]ix error, [E]xecute again, [M]odify, [D]escribe, [V]isualize, [A]bort"
+                    valid_choices = ("f", "e", "m", "d", "v", "a", "y")
+                    default_choice = "f"  # Default to fix when error occurred
+                else:
+                    prompt_text = "[E]xecute, [M]odify, [D]escribe, [V]isualize, [A]bort"
+                    valid_choices = ("e", "m", "d", "v", "a", "y")
+                    default_choice = "e" if cfg.get("DEFAULT_EXECUTE_SHELL_CMD") == "true" else "a"
+                
                 # Use the same pattern as app.py which we know works
                 # This MUST always execute and show the prompt
                 option = typer.prompt(
-                    text="[E]xecute, [M]odify, [D]escribe, [V]isualize, [A]bort",
-                    type=Choice(("e", "m", "d", "v", "a", "y"), case_sensitive=False),
-                    default="e" if cfg.get("DEFAULT_EXECUTE_SHELL_CMD") == "true" else "a",
+                    text=prompt_text,
+                    type=Choice(valid_choices, case_sensitive=False),
+                    default=default_choice,
                     show_choices=False,
                     show_default=False,
                 )
@@ -1364,10 +1509,10 @@ class ReplHandler(ChatHandler):
                 try:
                     typer.echo("\nRetrying with simpler prompt...")
                     option = typer.prompt(
-                        "Choose: [E]xecute, [M]odify, [D]escribe, [V]isualize, [A]bort",
+                        f"Choose: {prompt_text}",
                         default="a"
                     ).lower().strip()
-                    if option not in ("e", "m", "d", "v", "a", "y"):
+                    if option not in valid_choices:
                         typer.secho("Invalid option, aborting.", fg="yellow")
                         break
                 except Exception:
@@ -1375,20 +1520,108 @@ class ReplHandler(ChatHandler):
                     break
             
             # Process the user's choice
-            if option in ("e", "y"):
+            if option == "f" and show_fix_option:
+                # Fix - ask LLM to fix the error
+                typer.echo()
+                fixed_completion = self._fix_command_error(
+                    completion, last_exit_code, last_stdout, last_stderr, is_code
+                )
+                if fixed_completion:
+                    completion = fixed_completion
+                    show_fix_option = False
+                    # Show the new command and re-display menu
+                    typer.echo()
+                    typer.secho("Fixed command/code:", fg="green")
+                    # Display the fixed command
+                    typer.secho(f"  {completion}", fg="bright_yellow")
+                    typer.echo()
+                    # Re-show explanation for the new command
+                    if completion.strip():
+                        explanations = self._generate_command_explanation(completion)
+                        if explanations:
+                            typer.secho("Explanation:", fg="bright_black")
+                            for part, desc in explanations:
+                                typer.echo("  ", nl=False)
+                                typer.secho(part, fg="bright_blue", nl=False)
+                                typer.secho(f" — {desc}", fg="white")
+                            typer.echo()
+                    # Re-check safety
+                    safety_level, safety_msg = self._detect_safety_level(completion)
+                    typer.secho("Safety check:", fg="bright_black")
+                    typer.echo("  ", nl=False)
+                    typer.secho(f"✓ {safety_msg}", fg="green")
+                    typer.echo()
+                continue
+            elif option in ("e", "y"):
                 # Execute
                 if not completion.strip():
                     typer.secho("Cannot execute empty completion.", fg="yellow")
                     typer.echo("You can modify it first or abort.")
                     continue
+                
+                # Check if command is blocked
+                if command_blocked:
+                    typer.secho("Cannot execute blocked command.", fg="red")
+                    typer.echo("Modify the command to proceed.")
+                    continue
+                
+                # For high-risk commands, require explicit typed confirmation
+                if requires_explicit_confirm:
+                    typer.echo()
+                    if safety_level == "warning":
+                        typer.secho("This is a HIGH-RISK command.", fg="red", bold=True)
+                        typer.secho("Type 'yes' to confirm execution:", fg="red")
+                        confirm = typer.prompt("", default="no").strip().lower()
+                        if confirm != "yes":
+                            typer.secho("Execution cancelled.", fg="yellow")
+                            continue
+                    elif safety_level == "caution":
+                        if not typer.confirm("Confirm execution?", default=False):
+                            typer.secho("Execution cancelled.", fg="yellow")
+                            continue
+                
                 typer.echo()
-                self._execute_code(completion, is_code)
+                last_exit_code, last_stdout, last_stderr = self._execute_code(completion, is_code)
                 typer.echo()
-                rich_print(Rule(style="bold magenta"))
-                break
+                
+                # Check if command failed
+                if last_exit_code != 0:
+                    typer.echo()
+                    typer.secho(f"⚠ Command failed with exit code {last_exit_code}", fg="red")
+                    typer.echo()
+                    show_fix_option = True
+                    # Continue the loop to show menu with Fix option
+                    continue
+                else:
+                    typer.secho("✓ Command executed successfully", fg="green")
+                    rich_print(Rule(style="bold magenta"))
+                    break
             elif option == "m":
                 # Modify
                 completion = session.prompt("", default=completion or "")
+                show_fix_option = False  # Reset fix option after manual modification
+                
+                # Recalculate safety level after modification
+                safety_level, safety_msg = self._detect_safety_level(completion)
+                command_blocked = safety_level == "blocked"
+                requires_explicit_confirm = safety_level in ("warning", "caution")
+                
+                # Show updated safety status
+                typer.echo()
+                typer.secho("Updated safety check:", fg="bright_black")
+                typer.echo("  ", nl=False)
+                if safety_level == "blocked":
+                    typer.secho(f"✗ {safety_msg}", fg="red", bold=True)
+                elif safety_level == "warning":
+                    typer.secho(f"⚠ {safety_msg}", fg="red")
+                elif safety_level == "caution":
+                    typer.secho(f"⚠ {safety_msg}", fg="yellow")
+                elif safety_level == "info":
+                    typer.secho(f"ℹ {safety_msg}", fg="cyan")
+                else:
+                    typer.secho(f"✓ {safety_msg}", fg="green")
+                typer.echo()
+                
                 continue
             elif option == "d":
                 # Describe - provide detailed explanation of the command (blueberry blue)

@@ -7,6 +7,118 @@ import time
 from typing import Optional
 
 
+class BunnyEarsAnimation:
+    """Simple bunny ears animation with dots for loading states."""
+    
+    def __init__(self, message: str = "Generating fix", color: str = "cyan"):
+        self.bunny_ears = "Ი︵𐑼"
+        self.message = message
+        self.dots = [".", "..", "..."]
+        self.dot_index = 0
+        self.running = False
+        self.thread: Optional[threading.Thread] = None
+        self.output_stream = sys.stdout
+        
+        # ANSI color codes
+        self.colors = {
+            "cyan": "\033[36m",
+            "green": "\033[32m",
+            "yellow": "\033[33m",
+            "red": "\033[31m",
+            "magenta": "\033[35m",
+            "white": "\033[37m",
+        }
+        self.color_code = self.colors.get(color, self.colors["cyan"])
+        self.reset_color = "\033[0m"
+        self.use_ansi = self._test_ansi_support()
+    
+    def _test_ansi_support(self) -> bool:
+        """Test if ANSI codes work on this terminal."""
+        if os.getenv("TERM") == "dumb" or not self.output_stream.isatty():
+            return False
+        
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                handle = kernel32.GetStdHandle(-11)
+                mode = ctypes.c_ulong()
+                kernel32.GetConsoleMode(handle, ctypes.byref(mode))
+                mode.value |= 0x0004
+                kernel32.SetConsoleMode(handle, mode)
+            except Exception:
+                pass
+        return True
+    
+    def _animate(self):
+        """Animation loop running in background thread."""
+        while self.running:
+            # Build the display string
+            dots = self.dots[self.dot_index]
+            
+            if self.use_ansi:
+                display = f"\r{self.color_code}{self.bunny_ears}{self.reset_color} {self.message}{dots}   "
+            else:
+                display = f"\r{self.bunny_ears} {self.message}{dots}   "
+            
+            self.output_stream.write(display)
+            self.output_stream.flush()
+            
+            # Cycle dots
+            self.dot_index = (self.dot_index + 1) % len(self.dots)
+            time.sleep(0.4)
+    
+    def start(self):
+        """Start the animation."""
+        if self.running:
+            return
+        
+        self.running = True
+        self.dot_index = 0
+        
+        # Initial display
+        if self.use_ansi:
+            display = f"{self.color_code}{self.bunny_ears}{self.reset_color} {self.message}.   "
+        else:
+            display = f"{self.bunny_ears} {self.message}.   "
+        
+        self.output_stream.write(display)
+        self.output_stream.flush()
+        
+        # Start animation thread
+        self.thread = threading.Thread(target=self._animate, daemon=True)
+        self.thread.start()
+    
+    def stop(self):
+        """Stop the animation and clear the line."""
+        if not self.running:
+            return
+        
+        self.running = False
+        
+        if self.thread:
+            self.thread.join(timeout=0.5)
+        
+        # Clear the line
+        if self.use_ansi:
+            self.output_stream.write("\r\033[K")  # Return to start and clear line
+        else:
+            # Fallback: overwrite with spaces
+            self.output_stream.write("\r" + " " * 50 + "\r")
+        
+        self.output_stream.flush()
+    
+    def __enter__(self):
+        """Context manager entry."""
+        self.start()
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Context manager exit."""
+        self.stop()
+        return False
+
+
 class BunnyAnimation:
     """Displays a bunny hopping animation in grass."""
     
