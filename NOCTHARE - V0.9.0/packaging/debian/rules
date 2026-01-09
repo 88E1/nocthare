@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+
+export DH_VERBOSE = 1
+export PYBUILD_NAME = nocthare
+
+%:
+	dh $@ --with python3 --buildsystem=pybuild
+
+override_dh_auto_install:
+	dh_auto_install
+	# Install man page
+	install -D -m 644 packaging/noct.1 debian/nocthare/usr/share/man/man1/noct.1
+	# Install shell completions
+	install -D -m 644 packaging/completions/noct.bash debian/nocthare/usr/share/bash-completion/completions/noct
+	install -D -m 644 packaging/completions/noct.zsh debian/nocthare/usr/share/zsh/vendor-completions/_noct
+	install -D -m 644 packaging/completions/noct.fish debian/nocthare/usr/share/fish/vendor_completions.d/noct.fish

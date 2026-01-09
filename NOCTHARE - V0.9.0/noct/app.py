@@ -1,21 +1,21 @@
 import os
 
-# To allow users to use arrow keys in the REPL.
 try:
-    import readline  # noqa: F401
+    import readline
 except ImportError:
     try:
-        import pyreadline3  # noqa: F401 - Windows alternative
+        import pyreadline3
     except ImportError:
-        pass  # readline not available, arrow keys may not work in REPL
+        pass
 import sys
+import io
 
 import typer
 from click import BadArgumentUsage
-from click.types import Choice
 from prompt_toolkit import PromptSession
 
 from noct.config import cfg
+from noct.ux.tui import prompt_choice, stdin_is_tty, try_attach_tty_stdin
 from noct.function import get_openai_schemas
 from noct.handlers.chat_handler import ChatHandler
 from noct.handlers.default_handler import DefaultHandler
@@ -47,7 +47,6 @@ LOCAL_MODEL_PREFIXES = (
 
 
 def _is_local_model(model_name: str) -> bool:
-    """Return True when the selected model is provided by a local runtime."""
     normalized = model_name.strip().lower()
     return normalized.startswith(LOCAL_MODEL_PREFIXES)
 
@@ -88,6 +87,12 @@ def main(
     interaction: bool = typer.Option(
         cfg.get("SHELL_INTERACTION") == "true",
         help="Interactive mode for --shell option.",
+        rich_help_panel="Assistance Options",
+    ),
+    non_interactive: bool = typer.Option(
+        False,
+        "--non-interactive",
+        help="Disable interactive prompts/menus (safe defaults).",
         rich_help_panel="Assistance Options",
     ),
     describe_shell: bool = typer.Option(
@@ -143,6 +148,7 @@ def main(
     ),
     repl: str = typer.Option(
         None,
+        "--repl",
         "--babble",
         help="Start a BABBLE (interactive chat) session.",
         rich_help_panel="Chat Options",
@@ -189,49 +195,65 @@ def main(
         False,
         help="Install shell integration (ZSH and Bash only)",
         callback=install_shell_integration,
-        hidden=True,  # Hiding since should be used only once.
+        hidden=True,
     ),
     install_functions: bool = typer.Option(
         False,
         help="Install default functions.",
         callback=inst_funcs,
-        hidden=True,  # Hiding since should be used only once.
+        hidden=True,
     ),
 ) -> None:
     stdin_passed = not sys.stdin.isatty()
+    auto_repl_shell = False
 
     if stdin_passed:
-        stdin = ""
-        # TODO: This is very hacky.
-        # In some cases, we need to pass stdin along with inputs.
-        # When we want part of stdin to be used as a init prompt,
-        # but rest of the stdin to be used as a inputs. For example:
-        # echo "hello\n__noct__eof__\nThis is input" | noct --babble temp
-        # In this case, "hello" will be used as a init prompt, and
-        # "This is input" will be used as "interactive" input to the REPL.
-        # This is useful to test REPL with some initial context.
-        for line in sys.stdin:
-            if "__noct__eof__" in line:
-                break
-            stdin += line
-        prompt = f"{stdin}\n\n{prompt}" if prompt else stdin
-        try:
-            # Switch to stdin for interactive input.
-            if os.name == "posix":
-                sys.stdin = open("/dev/tty", "r")
-            elif os.name == "nt":
-                sys.stdin = open("CON", "r")
-        except OSError:
-            # Non-interactive shell.
-            pass
+        if repl:
+            stdin_all = sys.stdin.read()
+            lines = stdin_all.splitlines(keepends=True)
+            init_lines: list[str] = []
+            rest_lines: list[str] = []
+            found_marker = False
+            for line in lines:
+                if not found_marker and "__noct__eof__" in line:
+                    found_marker = True
+                    continue
+                if found_marker:
+                    rest_lines.append(line)
+                else:
+                    init_lines.append(line)
+
+            if found_marker:
+                init_prompt = "".join(init_lines)
+                prompt = f"{init_prompt}\n\n{prompt}" if prompt else init_prompt
+                sys.stdin = io.StringIO("".join(rest_lines))
+            else:
+                sys.stdin = io.StringIO(stdin_all)
+        else:
+            stdin = ""
+            found_marker = False
+            for line in sys.stdin:
+                if "__noct__eof__" in line:
+                    found_marker = True
+                    break
+                stdin += line
+            prompt = f"{stdin}\n\n{prompt}" if prompt else stdin
+            if not found_marker:
+                try:
+                    if os.name == "posix":
+                        sys.stdin = open("/dev/tty", "r")
+                    elif os.name == "nt":
+                        sys.stdin = open("CON", "r")
+                except OSError:
+                    pass
+
+    if non_interactive:
+        interaction = False
 
     if show_chat:
         ChatHandler.show_messages(show_chat, md)
 
-    # If user provides just a single word as prompt (no spaces, no special flags),
-    # treat it as a BABBLE session name and start BABBLE mode automatically.
-    # This allows: noct conversation_name -> starts BABBLE mode with that conversation
-    if (
+    prompt_is_single_word = (
         prompt
         and not repl
         and not chat
@@ -243,9 +265,11 @@ def main(
         and not stdin_passed
         and " " not in prompt.strip()
         and not prompt.strip().startswith("-")
-    ):
+    )
+    if prompt_is_single_word:
         repl = prompt.strip()
         prompt = ""
+        auto_repl_shell = True
 
     if sum((shell, describe_shell, code)) > 1:
         raise BadArgumentUsage(
@@ -261,9 +285,7 @@ def main(
     if editor:
         prompt = get_edited_prompt()
 
-    # Handle voice mode
     if voice:
-        # Check dependencies
         deps_available, missing_deps = check_audio_dependencies()
         if not deps_available:
             typer.echo(
@@ -272,13 +294,11 @@ def main(
             install_voice_dependencies_instructions()
             raise typer.Exit(1)
 
-        # Check microphone availability
         mic_available, mic_error = check_microphone_availability()
         if not mic_available:
             typer.echo(f"[red]Microphone not available: {mic_error}[/red]")
             raise typer.Exit(1)
 
-        # Determine role and handler
         role_class = (
             DefaultRoles.check_get(shell, describe_shell, code)
             if not role
@@ -287,23 +307,18 @@ def main(
 
         function_schemas = (get_openai_schemas() or None) if functions else None
 
-        # Initialize voice handler
         voice_handler = VoiceHandler()
 
-        # Determine which handler to use for voice mode
         if chat:
             handler = ChatHandler(chat, role_class, md)
             handler_callback = handler.handle
         elif repl:
-            # For BABBLE mode, we'll use a wrapper that calls the REPL handler
-            # But voice mode is interactive, so we'll use DefaultHandler approach
             handler = DefaultHandler(role_class, md)
             handler_callback = handler.handle
         else:
             handler = DefaultHandler(role_class, md)
             handler_callback = handler.handle
 
-        # Enter voice interactive mode
         voice_handler.voice_interactive_mode(
             handler_callback=handler_callback,
             model=model,
@@ -313,11 +328,14 @@ def main(
             functions=function_schemas,
             is_shell_mode=shell,
         )
-        return  # Exit after voice mode
+        return
 
-    # BABBLE mode always assumes shell mode (-s)
-    if repl:
+    if repl and auto_repl_shell:
         shell = True
+
+    if shell and interaction and not repl and not stdin_is_tty():
+        if not try_attach_tty_stdin():
+            interaction = False
 
     role_class = (
         DefaultRoles.check_get(shell, describe_shell, code)
@@ -327,13 +345,11 @@ def main(
 
     function_schemas = (get_openai_schemas() or None) if functions else None
 
-    # Show ASCII art for fresh starts (not in BABBLE mode, as REPL shows it separately)
-    # Only show when: interactive terminal, config enabled, no prompt (fresh start), no special flags
     should_show_art = (
         not stdin_passed
-        and not repl  # BABBLE mode shows ASCII art separately
+        and not repl
         and cfg.get("SHOW_ASCII_ART") == "true"
-        and not prompt  # Only show on fresh starts
+        and not prompt
         and not version
         and not list_chats
         and not show_chat
@@ -348,7 +364,6 @@ def main(
         show_ascii_art(model=model)
 
     if repl:
-        # Will be in infinite loop here until user exits with Ctrl+C.
         ReplHandler(repl, role_class, md).handle(
             init_prompt=prompt,
             model=model,
@@ -368,7 +383,6 @@ def main(
             functions=function_schemas,
         )
     else:
-        # Use cyan color for code output when -s flag is used
         handler_color = "cyan" if shell else None
         full_completion = DefaultHandler(role_class, md, color=handler_color).handle(
             prompt=prompt,
@@ -379,31 +393,42 @@ def main(
             functions=function_schemas,
         )
 
-    session: PromptSession[str] = PromptSession()
+    session: PromptSession[str] | None = None
 
-    # Show visualization automatically if --visualize flag is set
     if shell and visualize:
         visualizer = CommandVisualizer()
         from rich.console import Console
-
         vis_console = Console()
         panel = visualizer.visualize_with_panel(full_completion)
         vis_console.print(panel)
-        vis_console.print()  # Add blank line
+        vis_console.print()
 
     while shell and interaction:
-        option = typer.prompt(
-            text="[E]xecute, [M]odify, [D]escribe, [V]isualize, [A]bort",
-            type=Choice(("e", "m", "d", "v", "a", "y"), case_sensitive=False),
+        option = prompt_choice(
+            "[E]xecute, [M]odify, [D]escribe, [V]isualize, [A]bort",
+            ("e", "m", "d", "v", "a", "y"),
             default="e" if cfg.get("DEFAULT_EXECUTE_SHELL_CMD") == "true" else "a",
-            show_choices=False,
-            show_default=False,
+            non_interactive_default="a",
+            session=session,
         )
         if option in ("e", "y"):
-            # "y" option is for keeping compatibility with old version.
             run_command(full_completion)
         elif option == "m":
-            full_completion = session.prompt("", default=full_completion)
+            if session is None and stdin_is_tty():
+                try:
+                    session = PromptSession()
+                except Exception:
+                    session = None
+            if session is not None:
+                full_completion = session.prompt("", default=full_completion)
+            else:
+                typer.echo("Enter modified command (blank keeps original):")
+                try:
+                    new_value = input()
+                except Exception:
+                    new_value = ""
+                if new_value.strip():
+                    full_completion = new_value
             continue
         elif option == "d":
             DefaultHandler(DefaultRoles.DESCRIBE_SHELL.get_role(), md).handle(
@@ -418,7 +443,6 @@ def main(
         elif option == "v":
             visualizer = CommandVisualizer()
             from rich.console import Console
-
             vis_console = Console()
             panel = visualizer.visualize_with_panel(full_completion)
             vis_console.print(panel)
@@ -464,24 +488,12 @@ def noct_main(
         help="Cache completion results.",
     ),
 ) -> None:
-    """
-    Start a BABBLE (interactive chat) session.
-    
-    Usage: noct [CHAT_ID]
-    
-    Examples:
-        noct              # Start with temporary session
-        noct my-project   # Start/continue a named session
-    """
-    # BABBLE mode always assumes shell mode
     role_class = DefaultRoles.SHELL.get_role()
     function_schemas = (get_openai_schemas() or None) if functions else None
-    
-    # Show ASCII art for fresh starts
+
     if cfg.get("SHOW_ASCII_ART") == "true":
         show_ascii_art(model=model)
-    
-    # Start BABBLE mode
+
     ReplHandler(chat_id, role_class, md).handle(
         init_prompt="",
         model=model,
@@ -493,7 +505,6 @@ def noct_main(
 
 
 def noct_entry_point() -> None:
-    """Entry point for the 'noct' command - shortcut for BABBLE mode."""
     typer.run(noct_main)
 
 

@@ -26,7 +26,6 @@ DESCRIBE_SHELL_ROLE = """Provide a terse, single sentence description of the giv
 Describe each argument and option of the command.
 Provide short responses in about 80 words.
 APPLY MARKDOWN formatting when possible."""
-# Note that output for all roles containing "APPLY MARKDOWN" will be formatted as Markdown.
 
 CODE_ROLE = """Provide only code as output without any description.
 Provide only code in plain text format without Markdown formatting.
@@ -40,7 +39,6 @@ You are managing {os} operating system with {shell} shell.
 Provide short responses in about 100 words, unless you are specifically asked for more details.
 If you need to store any data, assume it will be stored in the conversation.
 APPLY MARKDOWN formatting when possible."""
-# Note that output for all roles containing "APPLY MARKDOWN" will be formatted as Markdown.
 
 ROLE_TEMPLATE = "You are {name}\n{role}"
 
@@ -70,7 +68,7 @@ class SystemRole:
             SystemRole("Shell Command Descriptor", DESCRIBE_SHELL_ROLE, variables),
             SystemRole("Code Generator", CODE_ROLE),
         ):
-            if not default_role._exists:
+            if not default_role._role_file_exists:
                 default_role._save()
 
     @classmethod
@@ -92,9 +90,7 @@ class SystemRole:
     def list(cls, _value: str) -> None:
         if not cls.storage.exists():
             return
-        # Get all files in the folder.
         files = cls.storage.glob("*")
-        # Sort files by last modification time in ascending order.
         for path in sorted(files, key=lambda f: f.stat().st_mtime):
             typer.echo(path)
 
@@ -136,7 +132,7 @@ class SystemRole:
         return basename(getenv("SHELL", "/bin/sh"))
 
     @property
-    def _exists(self) -> bool:
+    def _role_file_exists(self) -> bool:
         return self._file_path.exists()
 
     @property
@@ -144,7 +140,7 @@ class SystemRole:
         return self.storage / f"{self.name}.json"
 
     def _save(self) -> None:
-        if self._exists:
+        if self._role_file_exists:
             typer.confirm(
                 f'Role "{self.name}" already exists, overwrite it?',
                 abort=True,
@@ -154,7 +150,7 @@ class SystemRole:
         self._file_path.write_text(json.dumps(self.__dict__), encoding="utf-8")
 
     def delete(self) -> None:
-        if self._exists:
+        if self._role_file_exists:
             typer.confirm(
                 f'Role "{self.name}" exist, delete it?',
                 abort=True,
@@ -164,7 +160,7 @@ class SystemRole:
     def same_role(self, initial_message: str) -> bool:
         if not initial_message:
             return False
-        return True if f"You are {self.name}" in initial_message else False
+        return f"You are {self.name}" in initial_message
 
 
 class DefaultRoles(Enum):

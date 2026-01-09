@@ -1,7 +1,3 @@
-"""
-Handler for LLM interactions with audit logging and security validation.
-"""
-
 import json
 import os
 from pathlib import Path
@@ -14,7 +10,6 @@ from ..printer import MarkdownPrinter, Printer, TextPrinter
 from ..role import DefaultRoles, SystemRole
 from ..system_context import get_system_context
 
-# Import security module for audit logging and comprehensive checks
 try:
     from ..security import (
         get_audit_logger,
@@ -27,7 +22,6 @@ try:
 except ImportError:
     SECURITY_AVAILABLE = False
 
-# Import httpx for ResponseNotRead exception
 try:
     from httpx import ResponseNotRead
 except ImportError:
@@ -35,37 +29,31 @@ except ImportError:
 
 completion: Callable[..., Any] = lambda *args, **kwargs: Generator[Any, None, None]
 
-base_url = cfg.get("API_BASE_URL")
-# Always use LiteLLM for local model support without API keys
+api_base_url = cfg.get("API_BASE_URL")
 use_litellm = True
 additional_kwargs = {
     "timeout": int(cfg.get("REQUEST_TIMEOUT")),
-    "base_url": None if base_url == "default" else base_url,
+    "base_url": None if api_base_url == "default" else api_base_url,
 }
 
 os.environ.setdefault("LITELLM_LOG", "ERROR")
 try:
-    import litellm  # type: ignore
-except ModuleNotFoundError as e:
+    import litellm
+except ModuleNotFoundError as error:
     raise ModuleNotFoundError(
         "Missing required dependency 'litellm'.\n"
         "Reinstall with: pip install -U nocthare\n"
         "If you're installing from source, make sure your install includes runtime dependencies."
-    ) from e
+    ) from error
 
 completion = litellm.completion
 litellm.suppress_debug_info = True
 
 
 def _normalize_model_for_litellm(model: str) -> str:
-    """
-    LiteLLM needs an explicit provider for non-OpenAI model names.
-
-    Users commonly type Ollama models as `mistral:7b` / `qwen2.5:7b`.
-    When no provider is given and the name looks like an Ollama tag (has `:`),
-    default to `ollama/<model>`.
-    """
-    if "/" not in model and ":" in model:
+    model_has_no_provider_prefix = "/" not in model
+    model_looks_like_ollama_tag = ":" in model
+    if model_has_no_provider_prefix and model_looks_like_ollama_tag:
         return f"ollama/{model}"
     return model
 
@@ -76,8 +64,8 @@ class Handler:
     def __init__(self, role: SystemRole, markdown: bool) -> None:
         self.role = role
 
-        api_base_url = cfg.get("API_BASE_URL")
-        self.base_url = None if api_base_url == "default" else api_base_url
+        configured_api_base_url = cfg.get("API_BASE_URL")
+        self.base_url = None if configured_api_base_url == "default" else configured_api_base_url
         self.timeout = int(cfg.get("REQUEST_TIMEOUT"))
 
         self.markdown = "APPLY MARKDOWN" in self.role.role and markdown
@@ -85,31 +73,20 @@ class Handler:
 
     @staticmethod
     def _extract_model_name(model: str) -> str:
-        """
-        Extract the model name from a model string.
-        Always uses the model parameter, never extracts from error messages.
-        Examples:
-        - "ollama/qwen3-coder:30b" -> "qwen3-coder:30b"
-        - "ollama/mistral:7b" -> "mistral:7b"
-        - "gpt-4o" -> "gpt-4o"
-        """
         if "/" in model:
             return model.split("/")[-1]
         return model
 
     @property
     def printer(self) -> Printer:
-        return (
-            MarkdownPrinter(self.code_theme)
-            if self.markdown
-            else TextPrinter(self.color)
-        )
+        if self.markdown:
+            return MarkdownPrinter(self.code_theme)
+        return TextPrinter(self.color)
 
     def make_messages(self, prompt: str) -> List[Dict[str, str]]:
         raise NotImplementedError
 
     def _inject_system_context(self, system_content: str) -> str:
-        """Inject system context into system message content."""
         context = get_system_context()
         if context:
             return f"{system_content}\n\n## System Context\n\n{context}"
@@ -118,55 +95,51 @@ class Handler:
     def handle_function_call(
         self,
         messages: List[dict[str, Any]],
-        name: str,
-        arguments: str,
+        function_name: str,
+        function_arguments: str,
     ) -> Generator[str, None, None]:
-        """
-        Handle a function call from the LLM with audit logging.
-        """
         messages.append(
             {
                 "role": "assistant",
                 "content": "",
-                "function_call": {"name": name, "arguments": arguments},
+                "function_call": {"name": function_name, "arguments": function_arguments},
             }
         )
 
         if messages and messages[-1]["role"] == "assistant":
             yield "\n"
 
-        dict_args = json.loads(arguments)
-        joined_args = ", ".join(f'{k}="{v}"' for k, v in dict_args.items())
-        yield f"> @FunctionCall `{name}({joined_args})` \n\n"
+        parsed_arguments = json.loads(function_arguments)
+        formatted_args = ", ".join(f'{key}="{value}"' for key, value in parsed_arguments.items())
+        yield f"> @FunctionCall `{function_name}({formatted_args})` \n\n"
 
-        # Audit log the function call
         if SECURITY_AVAILABLE:
             audit = get_audit_logger()
             audit.log_security_event(
                 "llm_function_call",
                 {
-                    "function": name,
-                    "arguments": dict_args,
+                    "function": function_name,
+                    "arguments": parsed_arguments,
                     "model": self._current_model if hasattr(self, '_current_model') else "unknown",
                 }
             )
 
         try:
-            result = get_function(name)(**dict_args)
-        except Exception as e:
-            result = f"Error executing function: {e}"
+            function_result = get_function(function_name)(**parsed_arguments)
+        except Exception as error:
+            function_result = f"Error executing function: {error}"
             if SECURITY_AVAILABLE:
                 audit.log_security_event(
                     "function_call_error",
                     {
-                        "function": name,
-                        "error": str(e),
+                        "function": function_name,
+                        "error": str(error),
                     }
                 )
-        
+
         if cfg.get("SHOW_FUNCTIONS_OUTPUT") == "true":
-            yield f"```text\n{result}\n```\n"
-        messages.append({"role": "function", "content": result, "name": name})
+            yield f"```text\n{function_result}\n```\n"
+        messages.append({"role": "function", "content": function_result, "name": function_name})
 
     @cache
     def get_completion(
@@ -177,17 +150,14 @@ class Handler:
         messages: List[Dict[str, Any]],
         functions: Optional[List[Dict[str, str]]],
     ) -> Generator[str, None, None]:
-        """
-        Get completion from LLM with audit logging.
-        """
-        # Track current model for audit logging
         self._current_model = model
-        
-        name = arguments = ""
+
+        function_name = ""
+        function_arguments = ""
         is_shell_role = self.role.name == DefaultRoles.SHELL.value
         is_code_role = self.role.name == DefaultRoles.CODE.value
-        is_dsc_shell_role = self.role.name == DefaultRoles.DESCRIBE_SHELL.value
-        if is_shell_role or is_code_role or is_dsc_shell_role:
+        is_describe_shell_role = self.role.name == DefaultRoles.DESCRIBE_SHELL.value
+        if is_shell_role or is_code_role or is_describe_shell_role:
             functions = None
 
         if use_litellm:
@@ -207,13 +177,11 @@ class Handler:
                 stream=True,
                 **additional_kwargs,
             )
-        except Exception as e:
-            error_msg = str(e)
-            # Handle Ollama/LiteLLM specific errors
+        except Exception as error:
+            error_message = str(error)
             if use_litellm:
-                # Always use the model parameter, never extract from error messages
                 model_name = self._extract_model_name(model)
-                if "500" in error_msg or "Internal Server Error" in error_msg:
+                if "500" in error_message or "Internal Server Error" in error_message:
                     yield f"\n[Error] Ollama server returned an error (500).\n"
                     yield f"This usually means:\n"
                     yield f"  1. The model '{model_name}' is not available or not downloaded.\n"
@@ -225,19 +193,18 @@ class Handler:
                     yield f"  • Pull the model if needed: `ollama pull {model_name}`\n"
                     yield f"  • Verify the model name matches exactly (case-sensitive)\n"
                     return
-                elif "Connection" in error_msg or "refused" in error_msg.lower():
+                elif "Connection" in error_message or "refused" in error_message.lower():
                     yield f"\n[Error] Cannot connect to Ollama server.\n"
                     yield f"Make sure Ollama is running: `ollama serve`\n"
                     yield f"Or check if the API_BASE_URL is correct in your config.\n"
                     return
-                elif "model" in error_msg.lower() and ("not found" in error_msg.lower() or "does not exist" in error_msg.lower()):
+                elif "model" in error_message.lower() and ("not found" in error_message.lower() or "does not exist" in error_message.lower()):
                     yield f"\n[Error] Model '{model_name}' not found.\n"
                     yield f"Available models can be listed with: `ollama list`\n"
                     yield f"To download the model: `ollama pull {model_name}`\n"
                     return
-            
-            # Generic error handling
-            yield f"\n[Error] {error_msg}\n"
+
+            yield f"\n[Error] {error_message}\n"
             if use_litellm:
                 yield f"If using Ollama, check:\n"
                 yield f"  • Ollama is running: `ollama serve`\n"
@@ -249,18 +216,31 @@ class Handler:
             for chunk in response:
                 delta = chunk.choices[0].delta
 
-                # LiteLLM uses dict instead of Pydantic object like OpenAI does.
-                tool_calls = (
-                    delta.get("tool_calls") if use_litellm else delta.tool_calls
-                )
+                if isinstance(delta, dict):
+                    tool_calls = delta.get("tool_calls")
+                    content = delta.get("content")
+                else:
+                    tool_calls = getattr(delta, "tool_calls", None)
+                    content = getattr(delta, "content", None)
+
                 if tool_calls:
                     for tool_call in tool_calls:
-                        if tool_call.function.name:
-                            name = tool_call.function.name
-                        if tool_call.function.arguments:
-                            arguments += tool_call.function.arguments
+                        if isinstance(tool_call, dict):
+                            func = tool_call.get("function") or {}
+                            func_name = func.get("name")
+                            func_args = func.get("arguments")
+                        else:
+                            func = getattr(tool_call, "function", None)
+                            func_name = getattr(func, "name", None) if func is not None else None
+                            func_args = getattr(func, "arguments", None) if func is not None else None
+
+                        if func_name:
+                            function_name = func_name
+                        if func_args:
+                            function_arguments += func_args
+
                 if chunk.choices[0].finish_reason == "tool_calls":
-                    yield from self.handle_function_call(messages, name, arguments)
+                    yield from self.handle_function_call(messages, function_name, function_arguments)
                     yield from self.get_completion(
                         model=model,
                         temperature=temperature,
@@ -271,18 +251,17 @@ class Handler:
                     )
                     return
 
-                yield delta.content or ""
+                yield content or ""
         except KeyboardInterrupt:
             if hasattr(response, 'close'):
                 response.close()
-        except (ResponseNotRead, Exception) as e:
-            error_msg = str(e)
-            error_type = type(e).__name__
-            
-            # Handle streaming response errors (common with Ollama 500 errors)
-            if isinstance(e, ResponseNotRead) or "ResponseNotRead" in error_type or "ResponseNotRead" in error_msg:
+        except (ResponseNotRead, Exception) as error:
+            error_message = str(error)
+            error_type = type(error).__name__
+
+            is_response_not_read = isinstance(error, ResponseNotRead) or "ResponseNotRead" in error_type or "ResponseNotRead" in error_message
+            if is_response_not_read:
                 if use_litellm:
-                    # Always use the model parameter, never extract from error messages
                     model_name = self._extract_model_name(model)
                     yield f"\n[Error] Ollama server error while processing the request.\n"
                     yield f"This often indicates:\n"
@@ -296,22 +275,18 @@ class Handler:
                     yield f"  4. If model doesn't exist, pull it: `ollama pull {model_name}`\n"
                     yield f"  5. Restart Ollama if needed\n"
                 else:
-                    yield f"\n[Error] Streaming response error: {error_msg}\n"
-            # Handle Ollama-specific errors
-            elif use_litellm and ("500" in error_msg or "Internal Server Error" in error_msg):
-                # Always use the model parameter, never extract from error messages
+                    yield f"\n[Error] Streaming response error: {error_message}\n"
+            elif use_litellm and ("500" in error_message or "Internal Server Error" in error_message):
                 model_name = self._extract_model_name(model)
                 yield f"\n[Error] Ollama server returned an error (500).\n"
                 yield f"Model '{model_name}' may not be available.\n"
                 yield f"Check: `ollama list` and pull if needed: `ollama pull {model_name}`\n"
-            # Handle connection errors
-            elif use_litellm and ("Connection" in error_msg or "refused" in error_msg.lower() or "connect" in error_msg.lower()):
+            elif use_litellm and ("Connection" in error_message or "refused" in error_message.lower() or "connect" in error_message.lower()):
                 yield f"\n[Error] Cannot connect to Ollama server.\n"
                 yield f"Make sure Ollama is running: `ollama serve`\n"
                 yield f"Or check API_BASE_URL in your config (should be http://localhost:11434)\n"
-            # Generic error handling
             else:
-                yield f"\n[Error] {error_msg}\n"
+                yield f"\n[Error] {error_message}\n"
                 if use_litellm:
                     yield f"\nTroubleshooting:\n"
                     yield f"  • Ensure Ollama is running: `ollama serve`\n"
@@ -328,18 +303,14 @@ class Handler:
         functions: Optional[List[Dict[str, str]]] = None,
         **kwargs: Any,
     ) -> str:
-        """
-        Handle a prompt with security checks.
-        """
-        # Prompt injection detection
         if SECURITY_AVAILABLE:
             try:
                 detector = get_injection_detector()
                 is_suspicious, detections = detector.detect(prompt)
-                
+
                 if is_suspicious:
                     threat_level = detector.get_threat_level(detections)
-                    
+
                     if threat_level == "critical":
                         import typer
                         typer.secho(
@@ -351,9 +322,9 @@ class Handler:
                             "The input contains patterns that may be attempting to manipulate the AI.",
                             fg="yellow"
                         )
-                        for d in detections:
-                            typer.secho(f"  • {d['description']}", fg="red")
-                        
+                        for detection in detections:
+                            typer.secho(f"  • {detection['description']}", fg="red")
+
                         if not typer.confirm("Continue anyway?", default=False):
                             return "[Blocked: Prompt injection detected]"
                     elif threat_level == "high":
@@ -363,9 +334,9 @@ class Handler:
                             fg="yellow"
                         )
             except Exception:
-                pass  # Don't block on security check errors
-        
-        disable_stream = cfg.get("DISABLE_STREAMING") == "true"
+                pass
+
+        disable_streaming = cfg.get("DISABLE_STREAMING") == "true"
         messages = self.make_messages(prompt.strip())
         generator = self.get_completion(
             model=model,
@@ -376,4 +347,4 @@ class Handler:
             caching=caching,
             **kwargs,
         )
-        return self.printer(generator, not disable_stream)
+        return self.printer(generator, not disable_streaming)

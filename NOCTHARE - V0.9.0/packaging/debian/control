@@ -1,0 +1,36 @@
+Source: nocthare
+Section: utils
+Priority: optional
+Maintainer: Nocthare Team <team@nocthare.dev>
+Build-Depends: debhelper-compat (= 13),
+               dh-python,
+               python3-all,
+               python3-setuptools,
+               python3-pip
+Standards-Version: 4.6.0
+Homepage: https://github.com/nocthare/nocthare
+Vcs-Git: https://github.com/nocthare/nocthare.git
+Vcs-Browser: https://github.com/nocthare/nocthare
+
+Package: nocthare
+Architecture: all
+Depends: ${python3:Depends},
+         ${misc:Depends},
+         python3 (>= 3.11),
+         python3-typer,
+         python3-rich
+Recommends: ollama,
+            bubblewrap | firejail
+Suggests: docker.io
+Description: AI-powered shell assistant with security-first design
+ Nocthare is an intelligent shell assistant that bridges natural language
+ and system commands. Features include:
+ .
+  * Plan→Preview→Apply workflow for safe command execution
+  * Local-first LLM support (Ollama by default)
+  * Comprehensive security controls and sandboxing
+  * Audit logging with automatic redaction
+  * Checkpoint/rollback support
+ .
+ Nocthare is designed for developers and system administrators who need
+ AI assistance while maintaining security and privacy.

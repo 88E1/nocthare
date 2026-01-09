@@ -13,7 +13,6 @@ class DefaultHandler(Handler):
     def __init__(self, role: SystemRole, markdown: bool, color: Optional[str] = None) -> None:
         super().__init__(role, markdown)
         self.role = role
-        # Override color if provided (e.g., for -s flag)
         if color is not None:
             self.color = color
 

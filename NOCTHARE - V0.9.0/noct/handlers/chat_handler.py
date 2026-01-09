@@ -17,31 +17,12 @@ CHAT_CACHE_PATH = Path(cfg.get("CHAT_CACHE_PATH"))
 
 
 class ChatSession:
-    """
-    This class is used as a decorator for OpenAI chat API requests.
-    The ChatSession class caches chat messages and keeps track of the
-    conversation history. It is designed to store cached messages
-    in a specified directory and in JSON format.
-    """
-
-    def __init__(self, length: int, storage_path: Path):
-        """
-        Initialize the ChatSession decorator.
-
-        :param length: Integer, maximum number of cached messages to keep.
-        """
-        self.length = length
+    def __init__(self, max_messages_length: int, storage_path: Path) -> None:
+        self.max_messages_length = max_messages_length
         self.storage_path = storage_path
         self.storage_path.mkdir(parents=True, exist_ok=True)
 
     def __call__(self, func: Callable[..., Any]) -> Callable[..., Any]:
-        """
-        The Cache decorator.
-
-        :param func: The chat function to cache.
-        :return: Wrapped function with chat caching.
-        """
-
         def wrapper(*args: Any, **kwargs: Any) -> Generator[str, None, None]:
             chat_id = kwargs.pop("chat_id", None)
             if not kwargs.get("messages"):
@@ -49,7 +30,7 @@ class ChatSession:
             if not chat_id:
                 yield from func(*args, **kwargs)
                 return
-            previous_messages = self._read(chat_id)
+            previous_messages = self._read_messages(chat_id)
             for message in kwargs["messages"]:
                 previous_messages.append(message)
             kwargs["messages"] = previous_messages
@@ -58,41 +39,36 @@ class ChatSession:
                 response_text += word
                 yield word
             previous_messages.append({"role": "assistant", "content": response_text})
-            self._write(kwargs["messages"], chat_id)
+            self._write_messages(kwargs["messages"], chat_id)
 
         return wrapper
 
-    def _read(self, chat_id: str) -> List[Dict[str, str]]:
+    def _read_messages(self, chat_id: str) -> List[Dict[str, str]]:
         file_path = self.storage_path / chat_id
         if not file_path.exists():
             return []
         parsed_cache = json.loads(file_path.read_text())
         return parsed_cache if isinstance(parsed_cache, list) else []
 
-    def _write(self, messages: List[Dict[str, str]], chat_id: str) -> None:
+    def _write_messages(self, messages: List[Dict[str, str]], chat_id: str) -> None:
         file_path = self.storage_path / chat_id
-        # Retain the first message since it defines the role
-        truncated_messages = (
-            messages[:1] + messages[1 + max(0, len(messages) - self.length) :]
-        )
-        json.dump(truncated_messages, file_path.open("w"))
+        messages_to_keep = messages[:1] + messages[1 + max(0, len(messages) - self.max_messages_length):]
+        json.dump(messages_to_keep, file_path.open("w"))
 
     def invalidate(self, chat_id: str) -> None:
         file_path = self.storage_path / chat_id
         file_path.unlink(missing_ok=True)
 
     def get_messages(self, chat_id: str) -> List[str]:
-        messages = self._read(chat_id)
+        messages = self._read_messages(chat_id)
         return [f"{message['role']}: {message['content']}" for message in messages]
 
     def exists(self, chat_id: Optional[str]) -> bool:
-        return bool(chat_id and bool(self._read(chat_id)))
+        return bool(chat_id and bool(self._read_messages(chat_id)))
 
-    def list(self) -> List[Path]:
-        # Get all files in the folder.
+    def list_all(self) -> List[Path]:
         files = self.storage_path.glob("*")
-        # Sort files by last modification time in ascending order.
-        return sorted(files, key=lambda f: f.stat().st_mtime)
+        return sorted(files, key=lambda file: file.stat().st_mtime)
 
 
 class ChatHandler(Handler):
@@ -104,7 +80,6 @@ class ChatHandler(Handler):
         self.role = role
 
         if chat_id == "temp":
-            # If the chat id is "temp", we don't want to save the chat session.
             self.chat_session.invalidate(chat_id)
 
         self.validate()
@@ -115,7 +90,6 @@ class ChatHandler(Handler):
 
     @property
     def is_same_role(self) -> bool:
-        # TODO: Should be optimized for BABBLE mode.
         return self.role.same_role(self.initial_message(self.chat_id))
 
     @classmethod
@@ -126,14 +100,16 @@ class ChatHandler(Handler):
     @classmethod
     @option_callback
     def list_ids(cls, value: str) -> None:
-        # Prints all existing chat IDs to the console.
-        for chat_id in cls.chat_session.list():
+        for chat_id in cls.chat_session.list_all():
             typer.echo(chat_id)
 
     @classmethod
     def show_messages(cls, chat_id: str, markdown: bool) -> None:
         color = cfg.get("DEFAULT_COLOR")
-        if "APPLY MARKDOWN" in cls.initial_message(chat_id) and markdown:
+        initial_message_content = cls.initial_message(chat_id)
+        should_render_markdown = "APPLY MARKDOWN" in initial_message_content and markdown
+
+        if should_render_markdown:
             theme = cfg.get("CODE_THEME")
             for message in cls.chat_session.get_messages(chat_id):
                 if message.startswith("assistant:"):
@@ -155,7 +131,6 @@ class ChatHandler(Handler):
                     f'Could not determine chat role of "{self.chat_id}"'
                 )
             if self.role.name == DefaultRoles.DEFAULT.value:
-                # If user didn't pass chat mode, we will use the one that was used to initiate the chat.
                 self.role = SystemRole.get(chat_role_name)
             else:
                 if not self.is_same_role:
@@ -176,5 +151,5 @@ class ChatHandler(Handler):
     def get_completion(self, **kwargs: Any) -> Generator[str, None, None]:
         yield from super().get_completion(**kwargs)
 
-    def handle(self, **kwargs: Any) -> str:  # type: ignore[override]
+    def handle(self, **kwargs: Any) -> str:
         return super().handle(**kwargs, chat_id=self.chat_id)

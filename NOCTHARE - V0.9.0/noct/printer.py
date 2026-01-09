@@ -36,30 +36,26 @@ class MarkdownPrinter(Printer):
 
     def live_print(self, chunks: Generator[str, None, None]) -> str:
         full_completion = ""
-        # Use stderr for animation when Rich's Live is capturing stdout
         animation = BunnyAnimation(use_stderr=True)
         animation_started = False
-        
+
         try:
-            # Start animation before processing chunks
             animation.start()
             animation_started = True
-            
+
             with Live(console=self.console) as live:
                 for chunk in chunks:
-                    # Stop animation on first chunk
                     if animation_started and chunk:
                         animation.stop()
                         animation_started = False
-                    
+
                     full_completion += chunk
                     markdown = Markdown(markup=full_completion, code_theme=self.theme)
                     live.update(markdown, refresh=True)
         finally:
-            # Ensure animation is stopped
             if animation_started:
                 animation.stop()
-        
+
         return full_completion
 
     def static_print(self, text: str) -> str:
@@ -76,27 +72,24 @@ class TextPrinter(Printer):
         full_text = ""
         animation = BunnyAnimation()
         animation_started = False
-        
+
         try:
-            # Start animation before processing chunks
             animation.start()
             animation_started = True
-            
+
             for chunk in chunks:
-                # Stop animation on first chunk
                 if animation_started and chunk:
                     animation.stop()
                     animation_started = False
-                
+
                 full_text += chunk
                 secho(chunk, fg=self.color, nl=False)
             else:
-                print()  # Add new line after last chunk.
+                print()
         finally:
-            # Ensure animation is stopped
             if animation_started:
                 animation.stop()
-        
+
         return full_text
 
     def static_print(self, text: str) -> str:

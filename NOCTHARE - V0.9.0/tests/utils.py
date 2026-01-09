@@ -55,5 +55,7 @@ def comp_args(role, prompt, **kwargs):
         "temperature": 0.0,
         "top_p": 1.0,
         "stream": True,
+        "timeout": int(cfg.get("REQUEST_TIMEOUT")),
+        "base_url": None if cfg.get("API_BASE_URL") == "default" else cfg.get("API_BASE_URL"),
         **kwargs,
     }

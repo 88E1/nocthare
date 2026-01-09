@@ -1,0 +1,144 @@
+.TH NOCT 1 "January 2026" "nocthare 0.9.0" "User Commands"
+.SH NAME
+noct \- AI-powered shell assistant with security-first design
+.SH SYNOPSIS
+.B noct
+[\fIOPTIONS\fR] [\fIPROMPT\fR]
+.SH DESCRIPTION
+.B noct
+(Nocthare) is an intelligent shell assistant that bridges natural language
+and system commands. It features a Plan→Preview→Apply workflow, comprehensive
+security controls, and supports both local and cloud LLM providers.
+.PP
+By default, Nocthare uses local LLM providers (Ollama) and requires explicit
+opt-in for cloud services, ensuring privacy-conscious operation suitable for
+enterprise and security-sensitive environments.
+.SH OPTIONS
+.TP
+.B \-s, \-\-shell
+Generate and optionally execute shell commands.
+.TP
+.B \-c, \-\-code
+Generate code without markdown formatting.
+.TP
+.B \-d, \-\-describe
+Describe a shell command.
+.TP
+.B \-\-chat NAME
+Continue a named chat session.
+.TP
+.B \-\-repl NAME
+Enter BABBLE mode (interactive REPL) with the given session name.
+.TP
+.B \-\-md, \-\-no\-md
+Enable or disable markdown rendering.
+.TP
+.B \-\-model MODEL
+Specify the LLM model to use (e.g., "ollama/qwen3-coder:30b").
+.TP
+.B \-\-temperature FLOAT
+Set the temperature for LLM responses (0.0-2.0).
+.TP
+.B \-\-top\-p FLOAT
+Set the top-p (nucleus sampling) value (0.0-1.0).
+.TP
+.B \-\-functions, \-\-no\-functions
+Enable or disable function calling.
+.TP
+.B \-\-cache, \-\-no\-cache
+Enable or disable response caching.
+.TP
+.B \-\-visualize
+Show command visualization panel.
+.TP
+.B \-\-create\-role NAME
+Create a new custom role.
+.TP
+.B \-\-show\-role NAME
+Display a role's system prompt.
+.TP
+.B \-\-list\-roles
+List all available roles.
+.TP
+.B \-\-list\-chats
+List saved chat sessions.
+.TP
+.B \-\-show\-chat NAME
+Display a chat session.
+.TP
+.B \-\-version
+Show version information.
+.TP
+.B \-\-help
+Show help message.
+.SH BABBLE MODE
+When invoked with \fB\-\-repl\fR, Nocthare enters BABBLE mode, an interactive
+session with persistent context. In BABBLE mode, you can:
+.IP \(bu 2
+Type prompts naturally and receive AI responses
+.IP \(bu 2
+Use \fB\-s\fR prefix for shell commands
+.IP \(bu 2
+Toggle settings with \fB\-\-visualize\fR, \fB\-\-voice\fR, etc.
+.IP \(bu 2
+Type \fBexit()\fR or press Ctrl+C to exit
+.SH SECURITY
+Nocthare includes comprehensive security features:
+.IP \(bu 2
+Command validation and dangerous pattern detection
+.IP \(bu 2
+Risk-based confirmation prompts
+.IP \(bu 2
+Optional sandbox execution (bwrap, firejail, Docker)
+.IP \(bu 2
+Audit logging with automatic redaction
+.IP \(bu 2
+Session budgets to prevent runaway operations
+.IP \(bu 2
+Checkpoint/rollback support for file modifications
+.SH ENVIRONMENT
+.TP
+.B NOCT_ALLOW_CLOUD
+Set to "true" to enable cloud LLM providers (default: false).
+.TP
+.B DEFAULT_MODEL
+The default LLM model to use.
+.TP
+.B OPENAI_API_KEY, ANTHROPIC_API_KEY, etc.
+API keys for cloud providers (only needed if cloud is enabled).
+.TP
+.B SANDBOX_ENABLED
+Set to "true" to enable sandboxed execution.
+.SH FILES
+.TP
+.I ~/.config/nocthare/.noctrc
+User configuration file.
+.TP
+.I ~/.config/nocthare/roles/
+Custom role definitions.
+.TP
+.I ~/.config/nocthare/audit/
+Audit logs (JSONL format).
+.TP
+.I ~/.config/nocthare/checkpoints/
+File backups and checkpoints.
+.SH EXAMPLES
+.TP
+Ask a question:
+.B noct "How do I find large files?"
+.TP
+Generate and execute a shell command:
+.B noct -s "list all Python files"
+.TP
+Start an interactive session:
+.B noct --repl my_session
+.TP
+Generate code:
+.B noct -c "Python function to parse JSON"
+.SH AUTHORS
+Nocthare is developed by the Nocthare team.
+.SH SEE ALSO
+.BR ollama (1),
+.BR docker (1)
+.SH BUGS
+Report bugs at https://github.com/nocthare/nocthare/issues
