@@ -30,7 +30,7 @@ dependencies = [
     "instructor >= 1.0.0, < 2.0.0",
     # Used by the runtime for local model support (Ollama, etc.).
     # This is a required dependency because the core handler imports it.
-    "litellm == 1.42.5",
+    "litellm == 1.84.0",
     'pyreadline3 >= 3.4.1, < 4.0.0; sys_platform == "win32"',
     "prompt_toolkit >= 3.0.51",
 ]
